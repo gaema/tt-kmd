@@ -340,12 +340,18 @@ static void bh_clear_hung(struct blackhole_device *bh)
 // latch.  Confirmation against BAR0/config is classification-only (log
 // string), never a veto: an ARC/NoC hang with a live endpoint still produces
 // TLB all-ones and must arm.
+//
+// count_allones=false makes the read latch-NEUTRAL: the streak is neither
+// advanced nor consulted.  It exists for callers that POLL a register whose
+// all-ones value is an expected transient rather than evidence of death --
+// see blackhole_arc_msg_locate_queue(), which waits for an ARC that is still
+// booting.  A good read still clears the streak in either mode.
 static int bh_noc_read(struct blackhole_device *bh, u32 x, u32 y, u64 addr, void *value, u32 width, int noc,
-		       bool nowait)
+		       bool nowait, bool count_allones)
 {
 	u8 __iomem *tlb_window;
 	unsigned int streak = 0;
-	bool latch = false;
+	bool arm = false;
 	bool allones;
 	u64 val;
 
@@ -373,15 +379,15 @@ static int bh_noc_read(struct blackhole_device *bh, u32 x, u32 y, u64 addr, void
 
 	if (!allones) {
 		bh->allones_streak = 0;
-	} else if (bh_hung_threshold != 0) {
+	} else if (count_allones && bh_hung_threshold != 0) {
 		streak = ++bh->allones_streak;
 		if (streak >= bh_hung_threshold)
-			latch = true;
+			arm = true;
 	}
 
 	mutex_unlock(&bh->kernel_tlb_mutex);
 
-	if (latch) {
+	if (arm) {
 		// Probe OUTSIDE the TLB mutex (must not convoy other NoC users
 		// behind a possibly-stalling BAR0 read).
 		const char *why = bh_endpoint_gone(bh) ?
@@ -402,7 +408,7 @@ static int bh_noc_read(struct blackhole_device *bh, u32 x, u32 y, u64 addr, void
 
 static int blackhole_noc_read(struct tenstorrent_device *tt_dev, u32 x, u32 y, u64 addr, void *value, u32 width, int noc)
 {
-	return bh_noc_read(tt_dev_to_bh_dev(tt_dev), x, y, addr, value, width, noc, false);
+	return bh_noc_read(tt_dev_to_bh_dev(tt_dev), x, y, addr, value, width, noc, false, true);
 }
 
 static int blackhole_noc_write(struct tenstorrent_device *tt_dev, u32 x, u32 y, u64 addr, const void *value, u32 width,
@@ -435,14 +441,21 @@ static int blackhole_noc_write(struct tenstorrent_device *tt_dev, u32 x, u32 y, 
 
 static int noc_read32(struct blackhole_device *bh, u32 x, u32 y, u64 addr, int noc, u32 *value)
 {
-	return bh_noc_read(bh, x, y, addr, value, sizeof(*value), noc, false);
+	return bh_noc_read(bh, x, y, addr, value, sizeof(*value), noc, false, true);
+}
+
+// Latch-neutral variant for POLLING a not-yet-ready device.  See the
+// count_allones note on bh_noc_read().
+static int noc_read32_nolatch(struct blackhole_device *bh, u32 x, u32 y, u64 addr, int noc, u32 *value)
+{
+	return bh_noc_read(bh, x, y, addr, value, sizeof(*value), noc, false, false);
 }
 
 // Telemetry-path variant: never queue behind another NoC user.  See the
 // comment on blackhole_read_telemetry_tag().
 static int noc_read32_nowait(struct blackhole_device *bh, u32 x, u32 y, u64 addr, int noc, u32 *value)
 {
-	return bh_noc_read(bh, x, y, addr, value, sizeof(*value), noc, true);
+	return bh_noc_read(bh, x, y, addr, value, sizeof(*value), noc, true, true);
 }
 
 static void blackhole_report_cable_fault(struct blackhole_device *bh)
@@ -831,13 +844,28 @@ static int blackhole_arc_msg_locate_queue(struct tenstorrent_device *tt_dev, u32
 	unsigned long timeout = jiffies + msecs_to_jiffies(ARC_MSG_READY_MS);
 
 	do {
-		if (noc_read32(bh, ARC_X, ARC_Y, ARC_BOOT_STATUS, 0, &boot_status) != 0)
-			return -EIO; // device latched hung, or MMIO refused
+		// Latch-NEUTRAL read: this loop is WAITING for the ARC, and an ARC
+		// that has not finished SYS_INIT reads all-ones on ARC_BOOT_STATUS.
+		// That is its normal pre-init value, not evidence of death, so it
+		// must neither advance nor trip the liveness latch.
+		if (noc_read32_nolatch(bh, ARC_X, ARC_Y, ARC_BOOT_STATUS, 0, &boot_status) != 0)
+			return -EIO; // already latched hung, or MMIO refused
 		if (boot_status == 0xFFFFFFFFu) {
-			// Single all-ones on the ARC boot status is already the
-			// driver's historical "NOC is hung" signal; arm the latch
-			// so subsequent hwmon/ioctl paths stop issuing MMIO.
-			bh_set_hung(bh, "ARC_BOOT_STATUS all-ones", 0);
+			// Upstream behaviour: a RETRYABLE failure.  Do NOT latch here.
+			// ARC init is measured at up to 35.9 s worst case while this
+			// wait is ARC_MSG_READY_MS (500 ms, upstream's value), so the
+			// device is routinely not ready on the first calls after a
+			// reset or a host boot.  Latching on that turned "not up yet"
+			// into "permanently dead": every subsequent MMIO was refused
+			// device-wide, including the recovery paths, so the ARC would
+			// finish booting into a driver that would no longer talk to it.
+			// A genuinely dead device still latches via the streak path on
+			// the hwmon/telemetry/ioctl reads, which is what that path is
+			// for.  Measured 2026-08-29: p150a on aipro failed this way on
+			// some boots and not others; p300c on tt-quietbox is a real
+			// hang and latches correctly through the streak path.
+			// arc_msg_pump() treats a locate failure as transient and
+			// leaves the queued message for a later pump.
 			return -EIO;
 		}
 		if (boot_status & ARC_BOOT_STATUS_READY_FOR_MSG)
