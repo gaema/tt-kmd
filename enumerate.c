@@ -503,6 +503,30 @@ void tt_dev_release(struct device *dev)
 	kfree(tt_dev);
 }
 
+// gaema: drop a reference taken by tenstorrent_lookup_device().  Lifetime is
+// tt_dev->dev's (get_device/put_device), as for every other holder.
+void tenstorrent_device_put(struct tenstorrent_device *tt_dev) {
+	put_device(&tt_dev->dev);
+}
+
+// gaema: look up a device by ordinal and take a reference, for the h2h shim.
+// The xarray stays private to this file -- callers get a refcounted device or
+// NULL, never the container.  Under xa_lock so a concurrent xa_erase() from
+// tenstorrent_pci_remove() cannot free the entry between the load and the
+// get_device; remove erases the entry before it drops the registration
+// reference, so an entry still in the xarray always has that reference.
+struct tenstorrent_device *tenstorrent_lookup_device(unsigned int ordinal) {
+	struct tenstorrent_device *tt_dev;
+
+	xa_lock(&tenstorrent_dev_xa);
+	tt_dev = xa_load(&tenstorrent_dev_xa, ordinal);
+	if (tt_dev)
+		get_device(&tt_dev->dev);
+	xa_unlock(&tenstorrent_dev_xa);
+
+	return tt_dev;
+}
+
 static int tenstorrent_suspend(struct device *dev) {
 	struct pci_dev *pdev = to_pci_dev(dev);
 	struct tenstorrent_device *tt_dev = pci_get_drvdata(pdev);
