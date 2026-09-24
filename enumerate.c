@@ -321,6 +321,10 @@ static int tenstorrent_pci_probe(struct pci_dev *dev, const struct pci_device_id
 	mutex_init(&tt_dev->arc_msg_mutex);
 	INIT_LIST_HEAD(&tt_dev->arc_msg_queue);
 	INIT_LIST_HEAD(&tt_dev->dmabuf_exports);
+	spin_lock_init(&tt_dev->msi_lock);
+	tt_dev->msi_eventfd = NULL;
+	tt_dev->msi_owner = NULL;
+	atomic64_set(&tt_dev->irq_count, 0);
 	INIT_DELAYED_WORK(&tt_dev->power_down_work, tenstorrent_power_down_work_func);
 
 	// Both DMA masks come from the device class; the reasons for each chip's
