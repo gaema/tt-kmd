@@ -36,6 +36,7 @@ extern bool fw_logging;
 extern uint fw_log_level;
 extern bool reset_on_last_close;
 extern uint bh_hung_threshold;
+extern bool l2cpu_power_hands_off;
 
 extern struct tenstorrent_device_class wormhole_class;
 extern struct tenstorrent_device_class blackhole_class;
