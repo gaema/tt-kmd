@@ -35,6 +35,7 @@ enum tt_telemetry_tags {
     TELEMETRY_CM_FW_VERSION = 29,
     TELEMETRY_FAN_SPEED = 31,
     TELEMETRY_TIMER_HEARTBEAT = 32,
+    TELEMETRY_ENABLED_TENSIX_COL = 34,  // bitmask of enabled Tensix columns, after harvesting (CMFW tile_enable.tensix_col_enabled)
     TELEMETRY_FAN_RPM = 41,
     TELEMETRY_TDC_LIMIT_MAX = 55,
     TELEMETRY_THM_LIMIT_THROTTLE = 56,
@@ -59,6 +60,7 @@ int telem_cache_entry_cmp(const void *a, const void *b);
 
 // Common sysfs show callbacks for telemetry attributes.
 ssize_t tt_sysfs_show_u32_dec(struct device *dev, struct device_attribute *attr, char *buf);
+ssize_t tt_sysfs_show_u32_hex(struct device *dev, struct device_attribute *attr, char *buf);
 ssize_t tt_sysfs_show_u64_hex(struct device *dev, struct device_attribute *attr, char *buf);
 ssize_t tt_sysfs_show_u32_ver(struct device *dev, struct device_attribute *attr, char *buf);
 ssize_t tt_sysfs_show_card_type(struct device *dev, struct device_attribute *attr, char *buf);
