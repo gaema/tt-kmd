@@ -23,6 +23,16 @@
 
 #define BAR0_SIZE (1UL << 29)
 
+// Linux 7.3 renamed zap_vma_ptes() to zap_special_vma_range(), same arguments.
+static inline void tt_zap_vma(struct vm_area_struct *vma)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	zap_special_vma_range(vma, vma->vm_start, vma->vm_end - vma->vm_start);
+#else
+	zap_vma_ptes(vma, vma->vm_start, vma->vm_end - vma->vm_start);
+#endif
+}
+
 static int get_sorted_iatu_region_indices(const struct tenstorrent_outbound_iatu_region *regions, int *sorted_indices)
 {
 	int i;
@@ -1047,7 +1057,7 @@ static void tenstorrent_vma_open(struct vm_area_struct *vma)
 	new_mmap_vma = kzalloc(sizeof(*new_mmap_vma), GFP_KERNEL);
 	if (!new_mmap_vma) {
 		dev_err_ratelimited(&priv->device->pdev->dev, "Failed to allocate mmap_vma on fork()\n");
-		zap_vma_ptes(vma, vma->vm_start, vma->vm_end - vma->vm_start);
+		tt_zap_vma(vma);
 		vma->vm_private_data = NULL;
 		return;
 	}
@@ -1389,7 +1399,7 @@ void tenstorrent_vma_zap(struct tenstorrent_device *tt_dev)
 				// Detach from list but keep structure alive for vma_close.
 				list_del_init(&mmap_vma->list);
 
-				zap_vma_ptes(vma, vma->vm_start, vma->vm_end - vma->vm_start);
+				tt_zap_vma(vma);
 			}
 
 			mutex_unlock(&priv->vma_lock);
