@@ -105,6 +105,11 @@
 
 // IATU_REGION_CTRL_2_OUTBOUND fields
 #define REGION_EN (1 << 31)
+// Requests the controller's own DMA engine (HDMA) issues pass untranslated. Without it an outbound region also
+// translates HDMA reads of host memory whose physical address falls inside the region's window: UMD's sysmem
+// hugepage is pinned bottom-up at base 0, so every H2D DMA from a DMA buffer below its size read the hugepage
+// instead (wormhole.c sets the same bit).
+#define DMA_BYPASS (1 << 27)
 
 #ifndef SZ_1T
 #define SZ_1T 0x10000000000ULL
@@ -1399,7 +1404,7 @@ static int blackhole_configure_outbound_atu(struct tenstorrent_device *tt_dev, u
 	struct blackhole_device *bh = tt_dev_to_bh_dev(tt_dev);
 	u64 size = limit - base + 1;
 	u32 region_ctrl_1 = INCREASE_REGION_SIZE;
-	u32 region_ctrl_2 = (limit == 0) ? 0 : REGION_EN;
+	u32 region_ctrl_2 = (limit == 0) ? 0 : (REGION_EN | DMA_BYPASS);
 	u32 region_ctrl_3 = 0;
 	u32 lower_base = lower_32_bits(base);
 	u32 upper_base = upper_32_bits(base);
