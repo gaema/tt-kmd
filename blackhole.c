@@ -817,11 +817,9 @@ static DEVICE_ATTR_RW(tt_hung);
 #define BH_AICLK_FORCE_MIN_MHZ 200	// firmware AICLK_FMIN_MIN
 #define BH_AICLK_FORCE_MAX_MHZ 1400	// firmware AICLK_FMAX_MAX
 
-static bool send_arc_message(struct blackhole_device *bh, struct arc_msg *msg);
-
-// Serialises the sysfs-originated ARC messages against each other.  The
-// probe/reset paths that also use the queue run before the attributes exist
-// or under the ioctl's own exclusion.
+// Serialises the sysfs-originated AICLK messages against each other, so a
+// store's message and its aiclk_forced_mhz update stay together.  The queue
+// itself is serialised by arc_msg_send_sync() (arc_msg_mutex).
 static DEFINE_MUTEX(bh_aiclk_msg_mutex);
 
 static ssize_t tt_aiclk_force_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -856,7 +854,7 @@ static ssize_t tt_aiclk_force_store(struct device *dev, struct device_attribute 
 	msg.payload[0] = mhz;
 
 	mutex_lock(&bh_aiclk_msg_mutex);
-	ok = send_arc_message(bh, &msg);
+	ok = (arc_msg_send_sync(&bh->tt, &msg) == 0);
 	mutex_unlock(&bh_aiclk_msg_mutex);
 
 	if (!ok) {
@@ -890,7 +888,7 @@ static ssize_t tt_aiclk_mode_show(struct device *dev, struct device_attribute *a
 	msg.header = ARC_MSG_TYPE_GET_AICLK;
 
 	mutex_lock(&bh_aiclk_msg_mutex);
-	ok = send_arc_message(bh, &msg);
+	ok = (arc_msg_send_sync(&bh->tt, &msg) == 0);
 	mutex_unlock(&bh_aiclk_msg_mutex);
 
 	if (!ok)
@@ -1209,14 +1207,14 @@ static bool blackhole_reset(struct tenstorrent_device *tt_dev, u32 reset_flag)
 }
 
 // Called from tt_cdev_release via dev_class->last_release_cb when the LAST fd
-// closes the device (chardev_open_count == 0).  A process killed mid-init
+// closes the device (open_fds_list empty).  A process killed mid-init
 // (SIGKILL / OOM) leaves the Tensix grid + NoC in a partially-programmed state
 // that wedges the next opener; re-initializing here makes the wedge
 // self-healing.  Because this only fires at count==0 there is no surviving
 // client to disturb.
 //
 // REINIT_TENSIX rides the ARC message queue, so it only works while the ARC +
-// NoC are still alive.  If the NoC is already hung send_arc_message fails
+// NoC are still alive.  If the NoC is already hung arc_msg_send_sync fails
 // (boot_status reads 0xFFFFFFFF); we no-op gracefully in that case -- the
 // deeper recovery is the DMC-side auto-reset watchdog (sideband, not NoC),
 // which is out of scope for this last-close path.  Never crash the release
@@ -1286,7 +1284,7 @@ static void blackhole_last_release(struct tenstorrent_device *tt_dev)
 	}
 
 	msg.header = ARC_MSG_TYPE_REINIT_TENSIX;
-	if (!send_arc_message(bh, &msg))
+	if (arc_msg_send_sync(&bh->tt, &msg) != 0)
 		dev_warn(&tt_dev->pdev->dev,
 			 "last-close grid re-init skipped; ARC/NoC unresponsive (likely hung). "
 			 "A DMC/cold reset may be required.\n");
