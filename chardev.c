@@ -1260,6 +1260,13 @@ static int tt_cdev_release(struct inode *inode, struct file *file)
 
 	list_del(&priv->open_fd);
 
+	// gaema: the last-close hook runs at the same decision point upstream
+	// uses (open_fds_list empty), and BEFORE release_power, so the power gate
+	// that release_power re-asserts on last close lands after the grid
+	// re-init has left the grid powered (see tt_cdev_release_power).
+	if (list_empty(&tt_dev->open_fds_list) && tt_dev->dev_class->last_release_cb)
+		tt_dev->dev_class->last_release_cb(tt_dev);
+
 	// Must follow the list_del: release_power reads open_fds_list.
 	tt_cdev_release_power(priv);
 

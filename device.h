@@ -127,6 +127,12 @@ struct tenstorrent_device_class {
 	void (*cleanup_telemetry)(struct tenstorrent_device *ttdev);
 	void (*cleanup_hardware)(struct tenstorrent_device *ttdev);
 	void (*cleanup_device)(struct tenstorrent_device *ttdev);
+	// gaema: called from tt_cdev_release, under chardev_mutex, when the LAST
+	// open fd closes (open_fds_list just became empty), before the power
+	// state is re-aggregated.  Optional (NULL); Blackhole uses it for the
+	// opt-in last-close grid re-init (reset_on_last_close).  Upstream removed
+	// its own unused open-count callbacks in 44dd76d; this is ours alone.
+	void (*last_release_cb)(struct tenstorrent_device *ttdev);
 	void (*reboot)(struct tenstorrent_device *ttdev);
 	int (*configure_tlb)(struct tenstorrent_device *ttdev, int tlb, struct tenstorrent_noc_tlb_config *config);
 	int (*describe_tlb)(struct tenstorrent_device *ttdev, int tlb, struct tlb_descriptor *tlb_desc);
