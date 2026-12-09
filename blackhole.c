@@ -1290,12 +1290,16 @@ static void blackhole_last_release(struct tenstorrent_device *tt_dev)
 			 "A DMC/cold reset may be required.\n");
 }
 
+static void blackhole_telem_retry_work(struct work_struct *work);
+
 static bool blackhole_init(struct tenstorrent_device *tt_dev)
 {
 	struct blackhole_device *bh = tt_dev_to_bh_dev(tt_dev);
 	struct device *dev = &tt_dev->pdev->dev;
 	resource_size_t bar4_len = pci_resource_len(tt_dev->pdev, 4);
 	int i;
+
+	INIT_DELAYED_WORK(&bh->telem_retry_work, blackhole_telem_retry_work);
 
 	// Limit 4G window count to what's available; partial windows not supported.
 	tt_dev->tlb_counts[1] = bar4_len / TLB_4G_WINDOW_SIZE;
@@ -1386,6 +1390,105 @@ static bool blackhole_init_hardware(struct tenstorrent_device *tt_dev)
 	return true;
 }
 
+// Register the telemetry sysfs group and hwmon device once a probe has
+// succeeded.  Idempotent: after a reset both are already registered and only
+// the tag cache was refreshed.
+static void blackhole_register_telemetry(struct tenstorrent_device *tt_dev)
+{
+	struct blackhole_device *bh = tt_dev_to_bh_dev(tt_dev);
+	struct device *hwmon_device;
+
+	if (!bh->telemetry_group_registered &&
+	    !device_add_group(&tt_dev->dev, &tt_dev->telemetry_group))
+		bh->telemetry_group_registered = true;
+
+	if (tt_dev->hwmon_dev)
+		return;
+
+	hwmon_device = hwmon_device_register_with_info(&tt_dev->pdev->dev, "blackhole", tt_dev,
+						       &bh_hwmon_chip_info, NULL);
+	if (IS_ERR(hwmon_device)) {
+		dev_warn(&tt_dev->pdev->dev, "Failed to initialize hwmon.\n");
+		return;
+	}
+	tt_dev->hwmon_dev = hwmon_device;
+
+	// Notify udev that telemetry attributes are now available.
+	kobject_uevent(&tt_dev->dev.kobj, KOBJ_CHANGE);
+}
+
+#define BH_TELEM_RETRIES 120
+#define BH_TELEM_RETRY_MS 1000
+
+// The same readiness test blackhole_populate_telemetry_cache() applies, read
+// latch-neutral and without logging: the ARC is still in SYS_INIT while this
+// polls, so an all-ones or out-of-CSM read here is "not yet", not a fault.
+static bool blackhole_fw_telemetry_ready(struct blackhole_device *bh)
+{
+	u32 base_addr, data_addr;
+
+	if (noc_read32_nolatch(bh, ARC_X, ARC_Y, ARC_TELEMETRY_PTR, 0, &base_addr) != 0 ||
+	    noc_read32_nolatch(bh, ARC_X, ARC_Y, ARC_TELEMETRY_DATA, 0, &data_addr) != 0)
+		return false;
+
+	return is_range_within_csm(base_addr, 2 * sizeof(u32)) &&
+	       is_range_within_csm(data_addr, sizeof(u32));
+}
+
+static void blackhole_telem_retry_arm(struct blackhole_device *bh)
+{
+	bh->telem_retries = BH_TELEM_RETRIES;
+	bh->telem_retry_since = jiffies;
+	mod_delayed_work(system_wq, &bh->telem_retry_work, msecs_to_jiffies(BH_TELEM_RETRY_MS));
+}
+
+static void blackhole_telem_retry_work(struct work_struct *work)
+{
+	struct delayed_work *dwork = to_delayed_work(work);
+	struct blackhole_device *bh = container_of(dwork, struct blackhole_device, telem_retry_work);
+	struct tenstorrent_device *tt_dev = &bh->tt;
+	int r;
+
+	if (tt_dev->detached)
+		return;
+
+	down_write(&tt_dev->reset_rwsem);
+	// A reset started since this was armed: its POST_RESET probes again and
+	// re-arms on failure, so there is nothing for this run to do.
+	if (tt_dev->detached || tt_dev->needs_hw_init) {
+		up_write(&tt_dev->reset_rwsem);
+		return;
+	}
+	r = blackhole_fw_telemetry_ready(bh) ? tt_telemetry_probe(tt_dev) : -EAGAIN;
+	up_write(&tt_dev->reset_rwsem);
+
+	if (r) {
+		if (bh->telem_retries-- > 0)
+			schedule_delayed_work(&bh->telem_retry_work, msecs_to_jiffies(BH_TELEM_RETRY_MS));
+		else
+			dev_err(&tt_dev->pdev->dev, "Timed out waiting for FW telemetry (%d s)\n",
+				BH_TELEM_RETRIES * BH_TELEM_RETRY_MS / 1000);
+		return;
+	}
+
+	dev_info(&tt_dev->pdev->dev, "Telemetry available %u ms after the first probe\n",
+		 jiffies_to_msecs(jiffies - bh->telem_retry_since));
+	blackhole_register_telemetry(tt_dev);
+}
+
+// .probe_telemetry: the post-reset re-probe (chardev RESET_DEVICE
+// POST_RESET, reset_rwsem held exclusive).  Probe now; when the ARC has not
+// published its table yet, keep probing from telem_retry_work.
+static int blackhole_probe_telemetry(struct tenstorrent_device *tt_dev)
+{
+	struct blackhole_device *bh = tt_dev_to_bh_dev(tt_dev);
+	int r = tt_telemetry_probe(tt_dev);
+
+	if (r)
+		blackhole_telem_retry_arm(bh);
+	return r;
+}
+
 static bool blackhole_init_telemetry(struct tenstorrent_device *tt_dev)
 {
 	struct blackhole_device *bh = tt_dev_to_bh_dev(tt_dev);
@@ -1409,23 +1512,10 @@ static bool blackhole_init_telemetry(struct tenstorrent_device *tt_dev)
 		bh->pcie_perf_group_registered = true;
 
 	r = tt_telemetry_probe(tt_dev);
-	if (!r) {
-		struct device *dev = &tt_dev->pdev->dev;
-		struct device *hwmon_device;
-
-		r = device_add_group(&tt_dev->dev, &tt_dev->telemetry_group);
-		if (!r)
-			bh->telemetry_group_registered = true;
-
-		hwmon_device = hwmon_device_register_with_info(dev, "blackhole", tt_dev, &bh_hwmon_chip_info, NULL);
-		if (IS_ERR(hwmon_device))
-			return false;
-
-		tt_dev->hwmon_dev = hwmon_device;
-
-		// Notify udev that telemetry attributes are now available.
-		kobject_uevent(&tt_dev->dev.kobj, KOBJ_CHANGE);
-	}
+	if (!r)
+		blackhole_register_telemetry(tt_dev);
+	else
+		blackhole_telem_retry_arm(bh);	// ARC still in SYS_INIT at probe
 
 	return true;
 }
@@ -1433,6 +1523,10 @@ static bool blackhole_init_telemetry(struct tenstorrent_device *tt_dev)
 static void blackhole_cleanup_telemetry(struct tenstorrent_device *tt_dev)
 {
 	struct blackhole_device *bh = tt_dev_to_bh_dev(tt_dev);
+
+	// Before unregistering: the retry registers the group and hwmon device.
+	// Callers do not hold reset_rwsem, which the work takes.
+	cancel_delayed_work_sync(&bh->telem_retry_work);
 
 	if (tt_dev->hwmon_dev) {
 		hwmon_device_unregister(tt_dev->hwmon_dev);
@@ -1605,7 +1699,7 @@ struct tenstorrent_device_class blackhole_class = {
 	.cleanup_telemetry = blackhole_cleanup_telemetry,
 	.read_telemetry_tag = blackhole_read_telemetry_tag,
 	.populate_telemetry_cache = blackhole_populate_telemetry_cache,
-	.probe_telemetry = tt_telemetry_probe,
+	.probe_telemetry = blackhole_probe_telemetry,
 	.cleanup_hardware = blackhole_cleanup_hardware,
 	.cleanup_device = blackhole_cleanup,
 	.last_release_cb = blackhole_last_release,

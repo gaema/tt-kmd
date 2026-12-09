@@ -6,6 +6,7 @@
 
 #include <linux/atomic.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 #include "device.h"
 
 struct blackhole_device {
@@ -39,6 +40,15 @@ struct blackhole_device {
 	// kept separate from telemetry_group so the recovery handle survives a
 	// failed telemetry probe on an already-fenced die.
 	bool hang_group_registered;
+
+	// Telemetry probe retry (Wormhole's fw_ready_work, for Blackhole).  The
+	// ARC publishes its telemetry table pointer only after its first
+	// update_telemetry() in SYS_INIT, which can land after the post-reset
+	// probe has run.  A one-shot probe then leaves every tt_* node ENODATA
+	// until the next reset, although the pointer is valid a moment later.
+	struct delayed_work telem_retry_work;
+	int telem_retries;
+	unsigned long telem_retry_since;
 
 	// Last AICLK pin written through tt_aiclk_force (MHz; 0 = not pinned by
 	// us).  Mirrors firmware state we set, not a readback: the live clock and
