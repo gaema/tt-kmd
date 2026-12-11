@@ -35,6 +35,7 @@
 // numbers and of the 0x80 block its topic branches use.  SET_MSI_EVENTFD was
 // 16 on the 2.9.0-based fork; upstream took 16 for EXPORT_TLB_DMABUF.
 #define TENSTORRENT_IOCTL_SET_MSI_EVENTFD		_IO(TENSTORRENT_IOCTL_MAGIC, 0xC0)
+#define TENSTORRENT_IOCTL_MAP_PEER_DMABUF		_IO(TENSTORRENT_IOCTL_MAGIC, 0xC1)
 
 // For tenstorrent_mapping.mapping_id. These are not array indices.
 #define TENSTORRENT_MAPPING_UNUSED		0
@@ -272,6 +273,32 @@ struct tenstorrent_map_peer_bar_out {
 struct tenstorrent_map_peer_bar {
 	struct tenstorrent_map_peer_bar_in in;
 	struct tenstorrent_map_peer_bar_out out;
+};
+
+/*
+ * TENSTORRENT_IOCTL_MAP_PEER_DMABUF - import a foreign dma-buf for HDMA
+ *
+ * MAP_PEER_BAR only accepts another tenstorrent fd. This imports a dma-buf
+ * exported by another driver (xe or amdgpu VRAM) with peer2peer set, so the
+ * exporter pins the buffer and can raise its memory clock. The mapping is
+ * released when this fd is closed.
+ *
+ * The imported range must map as one DMA segment. @dma_address is the
+ * address the device DMA engine should use; @size is that segment's length.
+ *
+ * @argsz: Must be sizeof(struct tenstorrent_map_peer_dmabuf).
+ * @dmabuf_fd: A dma-buf fd. Not a tenstorrent device fd.
+ * @flags: Reserved, must be 0.
+ * @dma_address: OUT.
+ * @size: OUT.
+ */
+struct tenstorrent_map_peer_dmabuf {
+	__u32 argsz;
+	__s32 dmabuf_fd;
+	__u32 flags;
+	__u32 reserved;
+	__u64 dma_address;
+	__u64 size;
 };
 
 struct tenstorrent_allocate_tlb_in {

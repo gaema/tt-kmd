@@ -368,6 +368,11 @@ struct peer_resource_mapping {
 
 	dma_addr_t mapped_address;
 	size_t size;
+
+	/* Set together when this entry imports a dma-buf. NULL for MAP_PEER_BAR. */
+	struct dma_buf *dmabuf;
+	struct dma_buf_attachment *attach;
+	struct sg_table *sgt;
 };
 
 // This replaces tenstorrent_query_mappings from ioctl.h with a version
@@ -962,6 +967,89 @@ err_unlock:
 err_fput:
 	fput(peer_file);
 
+	return ret;
+}
+
+static const struct dma_buf_attach_ops tt_peer_dmabuf_ops = {
+	.allow_peer2peer = true,
+};
+
+long ioctl_map_peer_dmabuf(struct chardev_private *priv,
+			   struct tenstorrent_map_peer_dmabuf __user *arg)
+{
+	struct tenstorrent_map_peer_dmabuf in;
+	struct peer_resource_mapping *mapping = NULL;
+	struct dma_buf *dmabuf = NULL;
+	struct dma_buf_attachment *attach = NULL;
+	struct sg_table *sgt = NULL;
+	long ret;
+
+	if (copy_from_user(&in, arg, sizeof(in)))
+		return -EFAULT;
+	if (in.argsz != sizeof(in) || in.flags != 0)
+		return -EINVAL;
+
+	dmabuf = dma_buf_get(in.dmabuf_fd);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
+
+	attach = dma_buf_dynamic_attach(dmabuf, &priv->device->pdev->dev,
+					&tt_peer_dmabuf_ops, NULL);
+	if (IS_ERR(attach)) {
+		ret = PTR_ERR(attach);
+		attach = NULL;
+		goto out;
+	}
+
+	ret = dma_buf_pin(attach);
+	if (ret)
+		goto out;
+
+	sgt = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
+	if (IS_ERR(sgt)) {
+		ret = PTR_ERR(sgt);
+		sgt = NULL;
+		goto out_unpin;
+	}
+
+	if (sgt->nents != 1) {
+		ret = -EINVAL;
+		goto out_unmap;
+	}
+
+	mapping = kzalloc(sizeof(*mapping), GFP_KERNEL);
+	if (!mapping) {
+		ret = -ENOMEM;
+		goto out_unmap;
+	}
+
+	mapping->dmabuf = dmabuf;
+	mapping->attach = attach;
+	mapping->sgt = sgt;
+	mapping->mapped_address = sg_dma_address(sgt->sgl);
+	mapping->size = sg_dma_len(sgt->sgl);
+
+	in.dma_address = mapping->mapped_address;
+	in.size = mapping->size;
+	if (copy_to_user(arg, &in, sizeof(in))) {
+		ret = -EFAULT;
+		goto out_unmap;
+	}
+
+	mutex_lock(&priv->mutex);
+	list_add(&mapping->list, &priv->peer_mappings);
+	mutex_unlock(&priv->mutex);
+	return 0;
+
+out_unmap:
+	dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+out_unpin:
+	dma_buf_unpin(attach);
+out:
+	if (attach)
+		dma_buf_detach(dmabuf, attach);
+	dma_buf_put(dmabuf);
+	kfree(mapping);
 	return ret;
 }
 
@@ -1754,7 +1842,17 @@ void tenstorrent_memory_cleanup(struct chardev_private *priv)
 	}
 
 	list_for_each_entry_safe(peer_mapping, tmp_peer_mapping, &priv->peer_mappings, list) {
-		dma_unmap_resource(&priv->device->pdev->dev, peer_mapping->mapped_address, peer_mapping->size, DMA_BIDIRECTIONAL, 0);
+		if (peer_mapping->dmabuf) {
+			dma_buf_unmap_attachment(peer_mapping->attach, peer_mapping->sgt,
+						 DMA_BIDIRECTIONAL);
+			dma_buf_unpin(peer_mapping->attach);
+			dma_buf_detach(peer_mapping->dmabuf, peer_mapping->attach);
+			dma_buf_put(peer_mapping->dmabuf);
+		} else {
+			dma_unmap_resource(&priv->device->pdev->dev,
+					   peer_mapping->mapped_address,
+					   peer_mapping->size, DMA_BIDIRECTIONAL, 0);
+		}
 
 		list_del(&peer_mapping->list);
 		kfree(peer_mapping);

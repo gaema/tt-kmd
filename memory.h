@@ -16,6 +16,7 @@ struct tenstorrent_allocate_dma_buf;
 struct tenstorrent_free_dma_buf;
 struct tenstorrent_pin_pages;
 struct tenstorrent_map_peer_bar;
+struct tenstorrent_map_peer_dmabuf;
 struct tenstorrent_export_tlb_dmabuf;
 struct vm_area_struct;
 
@@ -46,6 +47,8 @@ long ioctl_unpin_pages(struct chardev_private *priv,
 		     struct tenstorrent_unpin_pages __user *arg);
 long ioctl_map_peer_bar(struct chardev_private *priv,
 			struct tenstorrent_map_peer_bar __user *arg);
+long ioctl_map_peer_dmabuf(struct chardev_private *priv,
+			   struct tenstorrent_map_peer_dmabuf __user *arg);
 long ioctl_allocate_tlb(struct chardev_private *priv,
 			struct tenstorrent_allocate_tlb __user *arg);
 long ioctl_free_tlb(struct chardev_private *priv,
