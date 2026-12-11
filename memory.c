@@ -970,8 +970,19 @@ err_fput:
 	return ret;
 }
 
+static void tt_peer_dmabuf_move_notify(struct dma_buf_attachment *attach)
+{
+	/*
+	 * dma_buf_dynamic_attach requires move_notify whenever importer ops
+	 * are supplied. The import stays pinned until the fd is closed, so a
+	 * move is not expected while the DMA address is in use.
+	 */
+	(void)attach;
+}
+
 static const struct dma_buf_attach_ops tt_peer_dmabuf_ops = {
 	.allow_peer2peer = true,
+	.move_notify = tt_peer_dmabuf_move_notify,
 };
 
 long ioctl_map_peer_dmabuf(struct chardev_private *priv,
