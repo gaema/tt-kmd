@@ -8,6 +8,14 @@
 #include <linux/interrupt.h>
 #include <linux/eventfd.h>
 #include <linux/err.h>
+#include <linux/version.h>
+
+// 6.8 (3652117f8548) dropped eventfd_signal()'s count argument
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
+#define tt_eventfd_signal(ctx) eventfd_signal(ctx, 1)
+#else
+#define tt_eventfd_signal(ctx) eventfd_signal(ctx)
+#endif
 
 #include "device.h"
 #include "enumerate.h"
@@ -26,7 +34,7 @@ static irqreturn_t irq_handler(int irq, void *device)
 	// meant for the firmware log; it reads its own doorbell state to tell.
 	spin_lock_irqsave(&tt_dev->msi_lock, flags);
 	if (tt_dev->msi_eventfd)
-		eventfd_signal(tt_dev->msi_eventfd);
+		tt_eventfd_signal(tt_dev->msi_eventfd);
 	spin_unlock_irqrestore(&tt_dev->msi_lock, flags);
 
 	if (tt_dev->dev_class->interrupt)
