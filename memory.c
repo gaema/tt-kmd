@@ -982,7 +982,12 @@ static void tt_peer_dmabuf_move_notify(struct dma_buf_attachment *attach)
 
 static const struct dma_buf_attach_ops tt_peer_dmabuf_ops = {
 	.allow_peer2peer = true,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0)
 	.move_notify = tt_peer_dmabuf_move_notify,
+#else
+	/* ef246da8e63c renamed the importer callback with dma_buf_move_notify() */
+	.invalidate_mappings = tt_peer_dmabuf_move_notify,
+#endif
 };
 
 long ioctl_map_peer_dmabuf(struct chardev_private *priv,
