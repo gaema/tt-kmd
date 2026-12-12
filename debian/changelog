@@ -1,0 +1,6 @@
+libre-computer-tenstorrent-dkms (2.12.0-libre-computer-1) unstable; urgency=medium
+
+  * First package: tt-kmd as DKMS source, with its udev rule and module
+    options, standing in for Tenstorrent's tenstorrent-dkms.
+
+ -- Libre Computer <da@libre.computer>  Sat, 12 Dec 2026 00:00:00 +0000

@@ -1,0 +1,21 @@
+# Libre Computer's build of tt-kmd as DKMS source (Arch). pkgver and pkgrel are set by the release tool; the DKMS
+# module version is pkgver, and the dkms package's pacman hooks build it for every installed kernel.
+
+pkgname=libre-computer-tenstorrent-dkms
+pkgver=0
+pkgrel=1
+pkgdesc='Tenstorrent AI accelerator kernel driver (DKMS source)'
+arch=(any)
+url='https://github.com/tenstorrent/tt-kmd'
+license=(GPL-2.0-only)
+depends=(dkms)
+provides=(tenstorrent-dkms)
+conflicts=(tenstorrent-dkms)
+source=(tt-kmd.tar.gz)
+sha256sums=(SKIP)
+
+package() {
+  cd tt-kmd
+  bash contrib/packaging/stage-dkms.sh "$pkgver" "$pkgdir"
+  install -D -m 0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

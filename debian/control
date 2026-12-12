@@ -1,0 +1,23 @@
+Source: libre-computer-tenstorrent-dkms
+Section: kernel
+Priority: optional
+Maintainer: Libre Computer <da@libre.computer>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-dkms
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/tenstorrent/tt-kmd
+
+Package: libre-computer-tenstorrent-dkms
+Architecture: all
+Depends: ${misc:Depends}
+Provides: tenstorrent-dkms
+Conflicts: tenstorrent-dkms
+Description: Tenstorrent AI accelerator kernel driver (DKMS source)
+ Libre Computer's build of tt-kmd, the kernel driver for Tenstorrent
+ Wormhole and Blackhole cards, as DKMS source: the module is built for
+ each installed kernel that has its headers. Also installs the udev rule
+ that gives the device nodes their permissions and by-id links.
+ .
+ It stands in for Tenstorrent's own tenstorrent-dkms package.

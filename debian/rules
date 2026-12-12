@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+
+DKMS_VER := $(shell dpkg-parsechangelog -SVersion)
+PKG := libre-computer-tenstorrent-dkms
+
+%:
+	dh $@
+
+override_dh_auto_configure override_dh_auto_build override_dh_auto_test override_dh_auto_clean:
+
+override_dh_auto_install:
+	bash contrib/packaging/stage-dkms.sh $(DKMS_VER) debian/$(PKG)
+	cp debian/$(PKG)/usr/src/tenstorrent-$(DKMS_VER)/dkms.conf debian/$(PKG).dkms
+
+override_dh_dkms:
+	dh_dkms -V $(DKMS_VER)
+
+execute_after_dh_clean:
+	rm -f debian/$(PKG).dkms
